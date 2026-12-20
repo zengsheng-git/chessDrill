@@ -18,6 +18,8 @@
 //! - `generate_video` / `stop_video_generation`               棋谱/残局转竖版 MP4
 //! - `reveal_video` / `save_video_as`                         视频产物打开与另存为
 //! - `list_videos` / `delete_video`                           视频库管理
+//! - `extract_audio`                                          指定视频转音频(可指定起始秒与时长)
+//! - `pick_audio_files` / `merge_audio`                       多段音频合并为一个
 
 mod analysis;
 mod capture;
@@ -616,6 +618,9 @@ pub fn run() {
             video::save_video_as,
             video::list_videos,
             video::delete_video,
+            video::extract_audio,
+            video::pick_audio_files,
+            video::merge_audio,
             save_pgn
         ])
         .run(tauri::generate_context!())

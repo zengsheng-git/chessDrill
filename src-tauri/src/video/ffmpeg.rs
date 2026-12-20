@@ -176,6 +176,75 @@ pub fn concat_segments(ffmpeg: &Path, segments: &[PathBuf], out_mp4: &Path, work
     )
 }
 
+// 从视频抽取音轨(丢弃视频流): format = "mp3" | "m4a" | "wav"
+// start_secs = 起始秒(None = 从头); duration_secs = 持续秒(None = 到结尾)
+pub fn extract_audio(
+    ffmpeg: &Path,
+    video: &Path,
+    out_audio: &Path,
+    format: &str,
+    start_secs: Option<f64>,
+    duration_secs: Option<f64>,
+) -> Result<(), String> {
+    let codec: &[&str] = match format {
+        "mp3" => &["-c:a", "libmp3lame", "-q:a", "2"],
+        "m4a" => &["-c:a", "aac", "-b:a", "192k"],
+        "wav" => &["-c:a", "pcm_s16le"],
+        _ => return Err(format!("不支持的音频格式: {format}")),
+    };
+    let mut args = vec!["-y".to_string()];
+    // -ss 放在 -i 前为输入端快进定位
+    if let Some(secs) = start_secs {
+        args.push("-ss".into());
+        args.push(format!("{secs:.3}"));
+    }
+    args.push("-i".into());
+    args.push(video.to_string_lossy().into_owned());
+    args.push("-vn".into()); // 丢弃视频流
+    // -t 输出端限时: -ss 在 -i 前时时间戳已归零, -t 即从起点计的持续时长
+    if let Some(dur) = duration_secs {
+        args.push("-t".into());
+        args.push(format!("{dur:.3}"));
+    }
+    args.extend(codec.iter().map(|s| s.to_string()));
+    args.push(out_audio.to_string_lossy().into_owned());
+    run(ffmpeg, &args)
+}
+
+// 合并多段音频为一个文件(任意混合格式输入, concat 滤镜重编码拼接): format = "mp3" | "m4a" | "wav"
+// 输入的采样率/声道不一致时用 aformat 统一为 44.1kHz 立体声, 避免 concat 报参数不匹配
+pub fn merge_audio(ffmpeg: &Path, inputs: &[PathBuf], out_audio: &Path, format: &str) -> Result<(), String> {
+    if inputs.len() < 2 {
+        return Err("至少需要两段音频才能合并".to_string());
+    }
+    let codec: &[&str] = match format {
+        "mp3" => &["-c:a", "libmp3lame", "-q:a", "2"],
+        "m4a" => &["-c:a", "aac", "-b:a", "192k"],
+        "wav" => &["-c:a", "pcm_s16le"],
+        _ => return Err(format!("不支持的音频格式: {format}")),
+    };
+    let mut args = vec!["-y".to_string()];
+    for f in inputs {
+        args.push("-i".into());
+        args.push(f.to_string_lossy().into_owned());
+    }
+    let mut chain = String::new();
+    for i in 0..inputs.len() {
+        chain.push_str(&format!("[{i}:a]aformat=sample_rates=44100:channel_layouts=stereo[ai{i}];"));
+    }
+    for i in 0..inputs.len() {
+        chain.push_str(&format!("[ai{i}]"));
+    }
+    chain.push_str(&format!("concat=n={}:v=0:a=1[out]", inputs.len()));
+    args.push("-filter_complex".into());
+    args.push(chain);
+    args.push("-map".into());
+    args.push("[out]".into());
+    args.extend(codec.iter().map(|s| s.to_string()));
+    args.push(out_audio.to_string_lossy().into_owned());
+    run(ffmpeg, &args)
+}
+
 // 提取封面帧
 pub fn extract_thumbnail(ffmpeg: &Path, video: &Path, out_jpg: &Path, at_secs: f64) -> Result<(), String> {
     run(

@@ -3,6 +3,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import ConfirmDialog from "../common/ConfirmDialog";
 import VideoExportDialog from "./VideoExportDialog";
 import ScreenshotDialog from "./ScreenshotDialog";
+import AudioExtractDialog from "./AudioExtractDialog";
 import { sourceFromQuestion } from "../../lib/video/build";
 import {
   deleteVideo,
@@ -43,6 +44,7 @@ export default function VideoPage({ onExit }: { onExit: () => void }) {
   const [snipOpen, setSnipOpen] = useState(false);
   /** 截图确认后的导出目标: 打开导出对话框(引擎求解参考线) */
   const [snipExport, setSnipExport] = useState<{ fen: string; title: string } | null>(null);
+  const [audioOpen, setAudioOpen] = useState(false);
 
   const refresh = () => {
     listVideos()
@@ -101,6 +103,9 @@ export default function VideoPage({ onExit }: { onExit: () => void }) {
         <span className="flex-1" />
         <button onClick={() => setSnipOpen(true)} className={BTN} title="截图识别局面生成解说视频">
           截图识别
+        </button>
+        <button onClick={() => setAudioOpen(true)} className={BTN} title="提取任意视频中的音轨为 mp3/m4a/wav">
+          视频转音频
         </button>
         <button onClick={refresh} className={BTN} title="重新扫描视频库">
           刷新
@@ -281,6 +286,9 @@ export default function VideoPage({ onExit }: { onExit: () => void }) {
           onClose={() => setSnipExport(null)}
         />
       )}
+
+      {/* 视频转音频 */}
+      {audioOpen && <AudioExtractDialog onClose={() => setAudioOpen(false)} />}
     </div>
   );
 }

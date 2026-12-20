@@ -33,6 +33,30 @@ export function deleteVideo(id: string): Promise<void> {
   return invoke("delete_video", { id });
 }
 
+/** 视频转音频: 弹原生对话框选视频与保存位置, 用内置 ffmpeg 抽取音轨, 返回输出音频路径
+ * startSecs = 起始秒(缺省从头); durationSecs = 持续秒(缺省到结尾) */
+export function extractAudio(
+  format: "mp3" | "m4a" | "wav",
+  startSecs?: number,
+  durationSecs?: number,
+): Promise<string> {
+  return invoke<string>("extract_audio", {
+    format,
+    startSecs: startSecs ?? null,
+    durationSecs: durationSecs ?? null,
+  });
+}
+
+/** 弹多选对话框挑选音频文件, 返回所选路径列表 */
+export function pickAudioFiles(): Promise<string[]> {
+  return invoke<string[]>("pick_audio_files");
+}
+
+/** 合并多段音频为一个文件, 返回输出音频路径 */
+export function mergeAudio(format: "mp3" | "m4a" | "wav", paths: string[]): Promise<string> {
+  return invoke<string>("merge_audio", { format, paths });
+}
+
 export function listenVideoProgress(cb: (p: VideoProgress) => void): Promise<UnlistenFn> {
   return listen<VideoProgress>("video://progress", (e) => cb(e.payload));
 }

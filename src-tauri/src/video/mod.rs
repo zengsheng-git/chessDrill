@@ -6,6 +6,8 @@
 //! - `reveal_video`           在资源管理器中打开视频产物(仅限产物目录)
 //! - `save_video_as`          视频另存为
 //! - `list_videos` / `delete_video`  视频库(首页"视频工坊"模块)
+//! - `extract_audio`          指定视频转音频(mp3/m4a/wav, 可指定起始秒与持续时长)
+//! - `pick_audio_files` / `merge_audio`  多段音频合并为一个
 //!
 //! 事件:
 //! - `video://progress` {stage, current, total, message}
@@ -282,6 +284,149 @@ pub async fn save_video_as(app: AppHandle, src_path: String, file_name: String) 
     })
     .await
     .map_err(|e| format!("保存任务执行失败: {e}"))?
+}
+
+/// 视频转音频: 依次弹出"选视频/选保存位置"原生对话框, 用内置 ffmpeg 抽取音轨, 返回输出路径
+/// start_secs: 起始秒(None = 从头); duration_secs: 持续秒(None = 到结尾)
+#[tauri::command]
+pub async fn extract_audio(
+    app: AppHandle,
+    format: String,
+    start_secs: Option<f64>,
+    duration_secs: Option<f64>,
+) -> Result<String, String> {
+    if let Some(s) = start_secs {
+        if !(s.is_finite()) || s < 0.0 {
+            return Err("开始时间必须是 ≥ 0 的数字".to_string());
+        }
+    }
+    if let Some(d) = duration_secs {
+        if !(d.is_finite()) || d <= 0.0 {
+            return Err("持续时间必须是 > 0 的数字".to_string());
+        }
+    }
+    // 原生文件对话框会阻塞当前线程, 挪到阻塞线程池避免卡住异步运行时
+    tauri::async_runtime::spawn_blocking(move || {
+        let filter_name = match format.as_str() {
+            "mp3" => "MP3 音频",
+            "m4a" => "M4A 音频",
+            "wav" => "WAV 音频",
+            _ => return Err(format!("不支持的音频格式: {format}")),
+        };
+        let video = app
+            .dialog()
+            .file()
+            .add_filter(
+                "视频文件",
+                &["mp4", "m4v", "mov", "mkv", "webm", "avi", "flv", "ts", "wmv"],
+            )
+            .blocking_pick_file()
+            .ok_or_else(|| "已取消选择视频".to_string())?;
+        let video = video
+            .simplified()
+            .into_path()
+            .map_err(|e| format!("视频路径无效: {e}"))?;
+        let stem = video
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audio")
+            .to_string();
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter(filter_name, &[format.as_str()])
+            .set_file_name(format!("{stem}.{format}"));
+        if let Some(parent) = video.parent() {
+            if parent.is_dir() {
+                dialog = dialog.set_directory(parent);
+            }
+        }
+        let out = dialog
+            .blocking_save_file()
+            .ok_or_else(|| "已取消保存".to_string())?;
+        let out = out
+            .simplified()
+            .into_path()
+            .map_err(|e| format!("保存路径无效: {e}"))?;
+        let ffmpeg = ffmpeg_path(&app)?;
+        ffmpeg::extract_audio(&ffmpeg, &video, &out, &format, start_secs, duration_secs)?;
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("转换任务执行失败: {e}"))?
+}
+
+/// 弹出多选对话框挑选音频文件, 返回所选路径列表(供前端排序后提交 merge_audio)
+#[tauri::command]
+pub async fn pick_audio_files(app: AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter(
+                "音频文件",
+                &["mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "wma"],
+            )
+            .blocking_pick_files()
+            .ok_or_else(|| "已取消选择".to_string())?;
+        Ok(picked
+            .into_iter()
+            .filter_map(|p| {
+                p.simplified()
+                    .into_path()
+                    .ok()
+                    .map(|q| q.to_string_lossy().to_string())
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("选择任务执行失败: {e}"))?
+}
+
+/// 合并多段音频为一个文件: 依次弹"选保存位置"对话框, 用 concat 滤镜重编码拼接, 返回输出路径
+#[tauri::command]
+pub async fn merge_audio(app: AppHandle, format: String, paths: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let filter_name = match format.as_str() {
+            "mp3" => "MP3 音频",
+            "m4a" => "M4A 音频",
+            "wav" => "WAV 音频",
+            _ => return Err(format!("不支持的音频格式: {format}")),
+        };
+        if paths.len() < 2 {
+            return Err("至少需要两段音频才能合并".to_string());
+        }
+        let mut inputs = Vec::with_capacity(paths.len());
+        for p in &paths {
+            let path = PathBuf::from(p);
+            if !path.is_file() {
+                return Err(format!("音频文件不存在: {p}"));
+            }
+            inputs.push(path);
+        }
+        let mut dialog = app
+            .dialog()
+            .file()
+            .add_filter(filter_name, &[format.as_str()])
+            .set_file_name(format!("合并音频.{format}"));
+        if let Some(parent) = inputs[0].parent() {
+            if parent.is_dir() {
+                dialog = dialog.set_directory(parent);
+            }
+        }
+        let out = dialog
+            .blocking_save_file()
+            .ok_or_else(|| "已取消保存".to_string())?;
+        let out = out
+            .simplified()
+            .into_path()
+            .map_err(|e| format!("保存路径无效: {e}"))?;
+        let ffmpeg = ffmpeg_path(&app)?;
+        ffmpeg::merge_audio(&ffmpeg, &inputs, &out, &format)?;
+        Ok(out.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("合并任务执行失败: {e}"))?
 }
 
 /// 视频库列表(按创建时间倒序)
